@@ -544,7 +544,8 @@
 
   function productionHeadingAction() {
     if (state.page === "academic" && ["academic_staff", "system_admin"].includes(state.role)) {
-      return '<button class="button primary" type="button" data-action="add-academic">' + icon("plus", 16) + "Tambah data</button>";
+      const label = apiAcademicEntity() === "Mahasiswa" ? "Tambah mahasiswa" : "Tambah mata kuliah";
+      return '<button class="button primary" type="button" data-action="add-academic">' + icon("plus", 16) + label + "</button>";
     }
     if (state.page === "classes" && ["academic_staff", "system_admin"].includes(state.role)) {
       return '<button class="button primary" type="button" data-action="add-class">' + icon("plus", 16) + "Buat kelas</button>";
@@ -683,9 +684,58 @@
     return metrics.length ? [["Indikator", "Nilai"]].concat(metrics) : [];
   }
 
+  function productionAcademicPage() {
+    const data = state.pageData;
+    let rows = responseItems(data);
+    if (state.filters.query) {
+      const query = state.filters.query.toLowerCase();
+      rows = rows.filter((row) => JSON.stringify(row).toLowerCase().includes(query));
+    }
+    const isStudentList = apiAcademicEntity() === "Mahasiswa";
+    const keys = isStudentList
+      ? ["nim", "nama", "email_kampus", "prodi_id", "angkatan", "status"]
+      : ["kode_mk", "nama_mk", "sks", "prodi_id", "semester_rekomendasi", "status"];
+    const labels = {
+      nim: "NIM",
+      nama: "Nama",
+      email_kampus: "Email kampus",
+      prodi_id: "ID program studi",
+      angkatan: "Angkatan",
+      status: "Status",
+      kode_mk: "Kode mata kuliah",
+      nama_mk: "Nama mata kuliah",
+      sks: "SKS",
+      semester_rekomendasi: "Semester rekomendasi"
+    };
+    const visibleKeys = keys.filter((key) => rows.some((row) => row[key] !== undefined));
+    const tableRows = rows.map((row) => "<tr>" + visibleKeys.map((key) => "<td>" + esc(row[key]) + "</td>").join("") + "</tr>").join("");
+    const columns = visibleKeys.length || keys.length;
+    const entityOptions = [
+      { value: "Mata Kuliah", label: "Mata Kuliah" },
+      { value: "Mahasiswa", label: "Mahasiswa" }
+    ];
+    const selector = '<select class="select-field" data-filter="type" aria-label="Jenis data akademik">' +
+      entityOptions.map((option) => '<option value="' + esc(option.value) + '"' +
+        (state.filters.type === option.value || state.filters.type === "Semua jenis data" && option.value === "Mata Kuliah" ? " selected" : "") +
+        ">" + esc(option.label) + "</option>").join("") + "</select>";
+    return heading("Data Akademik", isStudentList
+      ? "Data mahasiswa resmi dikelola oleh staf akademik sesuai program studi."
+      : "Kelola referensi mata kuliah dalam lingkup kewenangan Anda.", productionHeadingAction()) +
+      '<section class="card"><div class="toolbar"><input class="field" data-filter="query" type="search" value="' +
+      esc(state.filters.query) + '" placeholder="Cari data…" aria-label="Cari data akademik">' + selector +
+      '<span class="topbar-spacer"></span><span class="badge info">' + responseTotal(data, responseItems(data)) +
+      " data</span></div><div class=\"table-wrap\"><table><thead><tr>" +
+      (visibleKeys.length ? visibleKeys.map((key) => "<th>" + esc(labels[key] || key) + "</th>").join("") :
+        keys.map((key) => "<th>" + esc(labels[key] || key) + "</th>").join("")) +
+      "</tr></thead><tbody>" + (tableRows || '<tr><td colspan="' + columns +
+        '"><div class="empty-state"><strong>Belum ada data pada daftar ini</strong>Staf yang berwenang dapat menambahkan data resmi melalui formulir.</div></td></tr>') +
+      "</tbody></table></div></section>";
+  }
+
   function productionDataPage() {
     const data = state.pageData;
     if (state.page === "krs") return productionKrsPage();
+    if (state.page === "academic") return productionAcademicPage();
     if (state.page === "dashboard") {
       const values = data && typeof data === "object" ? Object.entries(data).slice(0, 4) : [];
       const stats = values.length ? values.map((entry) => stat(entry[0], typeof entry[1] === "object" ? JSON.stringify(entry[1]) : entry[1], "chart")).join("") :
@@ -1005,15 +1055,44 @@
       } else if (action === "close-dialog") closeDialog();
       else if (action === "backdrop" && event.target === button) closeDialog();
       else if (action === "month-prev" || action === "month-next") notify("Kalender demo menampilkan semester berjalan.");
-      else if (action === "add-academic") formDialog("Tambah data akademik", isDemo() ? [
-        { name: "code", label: "Kode", placeholder: "Contoh: IF310" }, { name: "name", label: "Nama" },
-        { name: "type", label: "Jenis data", options: ["Mata Kuliah", "Mahasiswa", "Dosen", "Program Studi", "Semester"] },
-        { name: "program", label: "Program studi / unit" }, { name: "sks", label: "SKS (jika mata kuliah)", type: "number", required: false }
-      ] : [
-        { name: "kode_mk", label: "Kode mata kuliah" }, { name: "nama_mk", label: "Nama mata kuliah" },
-        { name: "sks", label: "SKS", type: "number" }, { name: "prodi_id", label: "ID program studi" },
-        { name: "semester_rekomendasi", label: "Semester rekomendasi", type: "number" }
-      ], "Simpan", "academic.save");
+      else if (action === "add-academic") {
+        if (isDemo()) {
+          formDialog("Tambah data akademik", [
+            { name: "code", label: "Kode", placeholder: "Contoh: IF310" }, { name: "name", label: "Nama" },
+            { name: "type", label: "Jenis data", options: ["Mata Kuliah", "Mahasiswa", "Dosen", "Program Studi", "Semester"] },
+            { name: "program", label: "Program studi / unit" }, { name: "sks", label: "SKS (jika mata kuliah)", type: "number", required: false }
+          ], "Simpan", "academic.save");
+        } else if (apiAcademicEntity() === "Mahasiswa") {
+          try {
+            const programs = responseItems(await api("academic.list", { entity: "ProgramStudi" }));
+            const options = programs.filter((program) => program.prodi_id && program.status === "aktif").map((program) => ({
+              value: program.prodi_id,
+              label: (program.kode_prodi ? program.kode_prodi + " · " : "") + (program.nama_prodi || program.prodi_id)
+            }));
+            if (!options.length) {
+              notify("Belum ada program studi yang dapat dipilih. Minta admin menyiapkan data program studi.", "error");
+              return;
+            }
+            formDialog("Tambah data mahasiswa", [
+              { name: "nim", label: "NIM" },
+              { name: "nama", label: "Nama lengkap" },
+              { name: "email_kampus", label: "Email kampus", type: "email", full: true },
+              { name: "prodi_id", label: "Program studi", options: options, full: true },
+              { name: "angkatan", label: "Tahun angkatan", type: "number" }
+            ], "Simpan data mahasiswa", "academic.save");
+          } catch (error) {
+            notify(error.message, "error");
+          }
+        } else {
+          formDialog("Tambah mata kuliah", [
+            { name: "kode_mk", label: "Kode mata kuliah" },
+            { name: "nama_mk", label: "Nama mata kuliah" },
+            { name: "sks", label: "SKS", type: "number" },
+            { name: "prodi_id", label: "ID program studi" },
+            { name: "semester_rekomendasi", label: "Semester rekomendasi", type: "number" }
+          ], "Simpan mata kuliah", "academic.save");
+        }
+      }
       else if (action === "add-class") formDialog("Buat kelas kuliah", isDemo() ? [
         { name: "code", label: "Kode kelas", placeholder: "IF310-A" }, { name: "name", label: "Mata kuliah" },
         { name: "lecturer", label: "Dosen pengampu" }, { name: "day", label: "Hari", options: ["Senin", "Selasa", "Rabu", "Kamis", "Jumat"] },
