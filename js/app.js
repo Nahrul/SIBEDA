@@ -544,7 +544,14 @@
 
   function productionHeadingAction() {
     if (state.page === "academic" && ["academic_staff", "system_admin"].includes(state.role)) {
-      const label = apiAcademicEntity() === "Mahasiswa" ? "Tambah mahasiswa" : "Tambah mata kuliah";
+      const entityLabels = {
+        Mahasiswa: "mahasiswa",
+        Dosen: "dosen",
+        ProgramStudi: "program studi",
+        Semester: "semester",
+        MataKuliah: "mata kuliah"
+      };
+      const label = "Tambah " + (entityLabels[apiAcademicEntity()] || "data akademik");
       return '<button class="button primary" type="button" data-action="add-academic">' + icon("plus", 16) + label + "</button>";
     }
     if (state.page === "classes" && ["academic_staff", "system_admin"].includes(state.role)) {
@@ -578,6 +585,13 @@
     return [];
   }
 
+  function referenceOptions(items, idField, labelFor) {
+    return items.filter((item) => item && item[idField] && item.status === "aktif").map((item) => ({
+      value: item[idField],
+      label: labelFor(item)
+    }));
+  }
+
   function responseTotal(response, items) {
     if (response && Number.isFinite(Number(response.total))) return Number(response.total);
     return items.length;
@@ -597,7 +611,8 @@
       "Mahasiswa": "Mahasiswa",
       "Dosen": "Dosen",
       "Program Studi": "ProgramStudi",
-      "Semester": "Semester"
+      "Semester": "Semester",
+      "Aturan Akademik": "AturanAkademik"
     };
     return entities[state.filters.type] || "MataKuliah";
   }
@@ -691,44 +706,89 @@
       const query = state.filters.query.toLowerCase();
       rows = rows.filter((row) => JSON.stringify(row).toLowerCase().includes(query));
     }
-    const isStudentList = apiAcademicEntity() === "Mahasiswa";
-    const keys = isStudentList
-      ? ["nim", "nama", "email_kampus", "prodi_id", "angkatan", "status"]
-      : ["kode_mk", "nama_mk", "sks", "prodi_id", "semester_rekomendasi", "status"];
+    const entity = apiAcademicEntity();
+    const keysByEntity = {
+      Mahasiswa: ["nim", "nama", "email_kampus", "prodi_id", "angkatan", "status"],
+      Dosen: ["nidn", "nama", "email_kampus", "prodi_id", "status"],
+      ProgramStudi: ["kode_prodi", "nama_prodi", "fakultas", "status"],
+      Semester: ["tahun_akademik", "periode", "tanggal_mulai", "tanggal_selesai", "status"],
+      AturanAkademik: ["jenis_aturan", "nilai_aturan", "semester_id", "status", "berlaku_mulai"],
+      MataKuliah: ["kode_mk", "nama_mk", "sks", "prodi_id", "semester_rekomendasi", "status"]
+    };
+    const keys = keysByEntity[entity] || keysByEntity.MataKuliah;
     const labels = {
       nim: "NIM",
       nama: "Nama",
       email_kampus: "Email kampus",
-      prodi_id: "ID program studi",
+      prodi_id: "Program studi",
       angkatan: "Angkatan",
       status: "Status",
+      nidn: "NIDN",
+      kode_prodi: "Kode prodi",
+      nama_prodi: "Nama program studi",
+      fakultas: "Fakultas",
+      tahun_akademik: "Tahun akademik",
+      periode: "Periode",
+      tanggal_mulai: "Tanggal mulai",
+      tanggal_selesai: "Tanggal selesai",
+      jenis_aturan: "Jenis aturan",
+      nilai_aturan: "Nilai aturan",
+      semester_id: "Semester",
+      berlaku_mulai: "Berlaku mulai",
       kode_mk: "Kode mata kuliah",
       nama_mk: "Nama mata kuliah",
       sks: "SKS",
       semester_rekomendasi: "Semester rekomendasi"
     };
     const visibleKeys = keys.filter((key) => rows.some((row) => row[key] !== undefined));
-    const tableRows = rows.map((row) => "<tr>" + visibleKeys.map((key) => "<td>" + esc(row[key]) + "</td>").join("") + "</tr>").join("");
-    const columns = visibleKeys.length || keys.length;
+    const tableRows = rows.map((row) => {
+      const cells = visibleKeys.map((key) => "<td>" + (key === "status" ? badge(row[key]) : esc(row[key])) + "</td>").join("");
+      const statusAction = entity === "Mahasiswa" && state.role === "system_admin" && row.mahasiswa_id ?
+        '<td><button class="row-action" type="button" data-action="student-status" data-id="' + esc(row.mahasiswa_id) +
+        '" data-status="' + esc(row.status) + '">' + (row.status === "aktif" ? "Nonaktifkan" : "Aktifkan") + "</button></td>" : "";
+      return "<tr>" + cells + statusAction + "</tr>";
+    }).join("");
+    const columns = (visibleKeys.length || keys.length) + (entity === "Mahasiswa" && state.role === "system_admin" ? 1 : 0);
     const entityOptions = [
       { value: "Mata Kuliah", label: "Mata Kuliah" },
-      { value: "Mahasiswa", label: "Mahasiswa" }
-    ];
+      { value: "Mahasiswa", label: "Mahasiswa" },
+      { value: "Dosen", label: "Dosen" },
+      { value: "Program Studi", label: "Program Studi" },
+      { value: "Semester", label: "Semester" },
+      { value: "Aturan Akademik", label: "Aturan Akademik" }
+    ].filter((option) => state.role === "system_admin" || option.value !== "Program Studi");
     const selector = '<select class="select-field" data-filter="type" aria-label="Jenis data akademik">' +
       entityOptions.map((option) => '<option value="' + esc(option.value) + '"' +
         (state.filters.type === option.value || state.filters.type === "Semua jenis data" && option.value === "Mata Kuliah" ? " selected" : "") +
         ">" + esc(option.label) + "</option>").join("") + "</select>";
-    return heading("Data Akademik", isStudentList
-      ? "Data mahasiswa resmi dikelola oleh staf akademik sesuai program studi."
-      : "Kelola referensi mata kuliah dalam lingkup kewenangan Anda.", productionHeadingAction()) +
+    return heading("Data Akademik", "Kelola data akademik tanpa memasukkan ID secara manual. ID relasi dibuat dan dipilih otomatis dari data yang tersedia.", productionHeadingAction()) +
       '<section class="card"><div class="toolbar"><input class="field" data-filter="query" type="search" value="' +
       esc(state.filters.query) + '" placeholder="Cari data…" aria-label="Cari data akademik">' + selector +
       '<span class="topbar-spacer"></span><span class="badge info">' + responseTotal(data, responseItems(data)) +
       " data</span></div><div class=\"table-wrap\"><table><thead><tr>" +
       (visibleKeys.length ? visibleKeys.map((key) => "<th>" + esc(labels[key] || key) + "</th>").join("") :
         keys.map((key) => "<th>" + esc(labels[key] || key) + "</th>").join("")) +
+      (entity === "Mahasiswa" && state.role === "system_admin" ? "<th>Aksi</th>" : "") +
       "</tr></thead><tbody>" + (tableRows || '<tr><td colspan="' + columns +
         '"><div class="empty-state"><strong>Belum ada data pada daftar ini</strong>Staf yang berwenang dapat menambahkan data resmi melalui formulir.</div></td></tr>') +
+      "</tbody></table></div></section>";
+  }
+
+  function productionSettingsPage() {
+    const data = state.pageData;
+    const rows = responseItems(data).filter((row) => !state.filters.query ||
+      (String(row.nama || "") + " " + String(row.email || "")).toLowerCase().includes(state.filters.query.toLowerCase()));
+    const tableRows = rows.map((row) => "<tr><td><strong>" + esc(row.nama || "—") + '</strong><span class="table-sub">' +
+      esc(row.email || "—") + "</span></td><td>" + esc(roleName(row.role)) + "</td><td>" + badge(row.status || "—") +
+      '</td><td><button class="row-action" type="button" data-action="user-status" data-id="' + esc(row.user_id) +
+      '" data-role="' + esc(row.role) + '" data-entity="' + esc(row.entitas_id || "") + '" data-email="' + esc(row.email || "") +
+      '" data-status="' + esc(row.status) +
+      '">' + (row.status === "aktif" ? "Nonaktifkan" : "Aktifkan") + "</button></td></tr>").join("");
+    return heading("Pengguna & Pengaturan", "Daftarkan akun dengan nama lengkap, lalu tautkan peran ke data akademik yang tersedia.", productionHeadingAction()) +
+      '<section class="card"><div class="toolbar"><input class="field" data-filter="query" type="search" value="' + esc(state.filters.query) +
+      '" placeholder="Cari nama atau email…" aria-label="Cari pengguna"><span class="topbar-spacer"></span><span class="badge info">' +
+      responseTotal(data, responseItems(data)) + " pengguna</span></div><div class=\"table-wrap\"><table><thead><tr><th>Nama / Email</th><th>Peran</th><th>Status</th><th>Aksi</th></tr></thead><tbody>" +
+      (tableRows || '<tr><td colspan="4"><div class="empty-state"><strong>Belum ada pengguna</strong>Tambahkan akun kampus yang telah memiliki data akademik terkait.</div></td></tr>') +
       "</tbody></table></div></section>";
   }
 
@@ -736,6 +796,7 @@
     const data = state.pageData;
     if (state.page === "krs") return productionKrsPage();
     if (state.page === "academic") return productionAcademicPage();
+    if (state.page === "settings") return productionSettingsPage();
     if (state.page === "dashboard") {
       const values = data && typeof data === "object" ? Object.entries(data).slice(0, 4) : [];
       const stats = values.length ? values.map((entry) => stat(entry[0], typeof entry[1] === "object" ? JSON.stringify(entry[1]) : entry[1], "chart")).join("") :
@@ -1062,50 +1123,123 @@
             { name: "type", label: "Jenis data", options: ["Mata Kuliah", "Mahasiswa", "Dosen", "Program Studi", "Semester"] },
             { name: "program", label: "Program studi / unit" }, { name: "sks", label: "SKS (jika mata kuliah)", type: "number", required: false }
           ], "Simpan", "academic.save");
-        } else if (apiAcademicEntity() === "Mahasiswa") {
+        } else {
           try {
-            const programs = responseItems(await api("academic.list", { entity: "ProgramStudi" }));
-            const options = programs.filter((program) => program.prodi_id && program.status === "aktif").map((program) => ({
-              value: program.prodi_id,
-              label: (program.kode_prodi ? program.kode_prodi + " · " : "") + (program.nama_prodi || program.prodi_id)
-            }));
-            if (!options.length) {
-              notify("Belum ada program studi yang dapat dipilih. Minta admin menyiapkan data program studi.", "error");
+            const entity = apiAcademicEntity();
+            if (entity === "ProgramStudi") {
+              formDialog("Tambah program studi", [
+                { name: "kode_prodi", label: "Kode program studi" },
+                { name: "nama_prodi", label: "Nama program studi" },
+                { name: "fakultas", label: "Fakultas", required: false }
+              ], "Simpan program studi", "academic.save");
               return;
             }
-            formDialog("Tambah data mahasiswa", [
-              { name: "nim", label: "NIM" },
-              { name: "nama", label: "Nama lengkap" },
-              { name: "email_kampus", label: "Email kampus", type: "email", full: true },
-              { name: "prodi_id", label: "Program studi", options: options, full: true },
-              { name: "angkatan", label: "Tahun angkatan", type: "number" }
-            ], "Simpan data mahasiswa", "academic.save");
+            if (entity === "Semester") {
+              formDialog("Tambah semester", [
+                { name: "tahun_akademik", label: "Tahun akademik", placeholder: "2025/2026" },
+                { name: "periode", label: "Periode", options: ["Ganjil", "Genap"] },
+                { name: "tanggal_mulai", label: "Tanggal mulai", type: "date", required: false },
+                { name: "tanggal_selesai", label: "Tanggal selesai", type: "date", required: false },
+                { name: "krs_mulai", label: "Mulai pengisian KRS", type: "date", required: false },
+                { name: "krs_selesai", label: "Akhir pengisian KRS", type: "date", required: false },
+                { name: "status", label: "Status semester", options: [
+                  { value: "nonaktif", label: "Belum aktif" },
+                  { value: "aktif", label: "Aktif" }
+                ] }
+              ], "Simpan semester", "academic.save");
+              return;
+            }
+            if (entity === "AturanAkademik") {
+              const semesters = responseItems(await api("academic.list", { entity: "Semester", pageSize: 100 }));
+              const semesterOptions = [{ value: "", label: "Aturan umum (semua semester)" }].concat(
+                referenceOptions(semesters, "semester_id", (item) => item.tahun_akademik + " · " + item.periode)
+              );
+              formDialog("Tambah aturan akademik", [
+                { name: "jenis_aturan", label: "Jenis aturan", options: [
+                  { value: "batas_sks", label: "Batas SKS" },
+                  { value: "nilai_min", label: "Nilai minimum" },
+                  { value: "nilai_maks", label: "Nilai maksimum" }
+                ] },
+                { name: "nilai_aturan", label: "Nilai aturan", type: "number" },
+                { name: "semester_id", label: "Lingkup semester", options: semesterOptions, required: false, full: true },
+                { name: "berlaku_mulai", label: "Berlaku mulai", type: "date", required: false }
+              ], "Simpan aturan", "academic.save");
+              return;
+            }
+            const programs = responseItems(await api("academic.list", { entity: "ProgramStudi", pageSize: 100 }));
+            const programOptions = referenceOptions(programs, "prodi_id", (program) =>
+              (program.kode_prodi ? program.kode_prodi + " · " : "") + program.nama_prodi);
+            if (!programOptions.length) {
+              notify("Belum ada program studi aktif yang dapat dipilih. Tambahkan program studi terlebih dahulu.", "error");
+              return;
+            }
+            if (entity === "Mahasiswa") {
+              formDialog("Tambah data mahasiswa", [
+                { name: "nim", label: "NIM" },
+                { name: "nama", label: "Nama lengkap" },
+                { name: "email_kampus", label: "Email kampus", type: "email", full: true },
+                { name: "prodi_id", label: "Program studi", options: programOptions, full: true },
+                { name: "angkatan", label: "Tahun angkatan", type: "number" }
+              ], "Simpan data mahasiswa", "academic.save");
+            } else if (entity === "Dosen") {
+              formDialog("Tambah data dosen", [
+                { name: "nidn", label: "NIDN" },
+                { name: "nama", label: "Nama lengkap" },
+                { name: "email_kampus", label: "Email kampus", type: "email" },
+                { name: "prodi_id", label: "Program studi", options: programOptions, full: true }
+              ], "Simpan data dosen", "academic.save");
+            } else {
+              formDialog("Tambah mata kuliah", [
+                { name: "kode_mk", label: "Kode mata kuliah" },
+                { name: "nama_mk", label: "Nama mata kuliah" },
+                { name: "sks", label: "SKS", type: "number" },
+                { name: "prodi_id", label: "Program studi", options: programOptions },
+                { name: "semester_rekomendasi", label: "Semester rekomendasi", type: "number" }
+              ], "Simpan mata kuliah", "academic.save");
+            }
           } catch (error) {
             notify(error.message, "error");
           }
-        } else {
-          formDialog("Tambah mata kuliah", [
-            { name: "kode_mk", label: "Kode mata kuliah" },
-            { name: "nama_mk", label: "Nama mata kuliah" },
-            { name: "sks", label: "SKS", type: "number" },
-            { name: "prodi_id", label: "ID program studi" },
-            { name: "semester_rekomendasi", label: "Semester rekomendasi", type: "number" }
-          ], "Simpan mata kuliah", "academic.save");
         }
       }
-      else if (action === "add-class") formDialog("Buat kelas kuliah", isDemo() ? [
-        { name: "code", label: "Kode kelas", placeholder: "IF310-A" }, { name: "name", label: "Mata kuliah" },
-        { name: "lecturer", label: "Dosen pengampu" }, { name: "day", label: "Hari", options: ["Senin", "Selasa", "Rabu", "Kamis", "Jumat"] },
-        { name: "time", label: "Jam kuliah", placeholder: "08.00–09.40" }, { name: "room", label: "Ruang" },
-        { name: "sks", label: "SKS", type: "number" }, { name: "capacity", label: "Kapasitas", type: "number" }
-      ] : [
-        { name: "mk_id", label: "ID mata kuliah" }, { name: "semester_id", label: "ID semester" },
-        { name: "dosen_id", label: "ID dosen" }, { name: "kode_kelas", label: "Kode kelas" },
-        { name: "kapasitas", label: "Kapasitas", type: "number" },
-        { name: "hari", label: "Hari", options: ["Senin", "Selasa", "Rabu", "Kamis", "Jumat"] },
-        { name: "jam_mulai", label: "Jam mulai", type: "time" }, { name: "jam_selesai", label: "Jam selesai", type: "time" },
-        { name: "ruang", label: "Ruang" }
-      ], "Simpan kelas", "classes.save");
+      else if (action === "add-class") {
+        if (isDemo()) {
+          formDialog("Buat kelas kuliah", [
+            { name: "code", label: "Kode kelas", placeholder: "IF310-A" }, { name: "name", label: "Mata kuliah" },
+            { name: "lecturer", label: "Dosen pengampu" }, { name: "day", label: "Hari", options: ["Senin", "Selasa", "Rabu", "Kamis", "Jumat"] },
+            { name: "time", label: "Jam kuliah", placeholder: "08.00–09.40" }, { name: "room", label: "Ruang" },
+            { name: "sks", label: "SKS", type: "number" }, { name: "capacity", label: "Kapasitas", type: "number" }
+          ], "Simpan kelas", "classes.save");
+          return;
+        }
+        try {
+          const results = await Promise.all([
+            api("academic.list", { entity: "MataKuliah", pageSize: 100 }),
+            api("academic.list", { entity: "Semester", pageSize: 100 }),
+            api("academic.list", { entity: "Dosen", pageSize: 100 })
+          ]);
+          const courses = referenceOptions(responseItems(results[0]), "mk_id", (item) => item.kode_mk + " · " + item.nama_mk);
+          const semesters = referenceOptions(responseItems(results[1]), "semester_id", (item) => item.tahun_akademik + " · " + item.periode);
+          const lecturers = referenceOptions(responseItems(results[2]), "dosen_id", (item) => item.nama + (item.nidn ? " · NIDN " + item.nidn : ""));
+          if (!courses.length || !semesters.length || !lecturers.length) {
+            notify("Kelas membutuhkan mata kuliah, semester, dan dosen aktif. Lengkapi data tersebut terlebih dahulu.", "error");
+            return;
+          }
+          formDialog("Buat kelas kuliah", [
+            { name: "mk_id", label: "Mata kuliah", options: courses, full: true },
+            { name: "semester_id", label: "Semester", options: semesters },
+            { name: "dosen_id", label: "Dosen pengampu", options: lecturers },
+            { name: "kode_kelas", label: "Kode kelas" },
+            { name: "kapasitas", label: "Kapasitas", type: "number" },
+            { name: "hari", label: "Hari", options: ["Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu"] },
+            { name: "jam_mulai", label: "Jam mulai", type: "time" },
+            { name: "jam_selesai", label: "Jam selesai", type: "time" },
+            { name: "ruang", label: "Ruang" }
+          ], "Simpan kelas", "classes.save");
+        } catch (error) {
+          notify(error.message, "error");
+        }
+      }
       else if (action === "add-announcement") formDialog("Buat pengumuman", isDemo() ? [
         { name: "title", label: "Judul", full: true }, { name: "category", label: "Kategori", options: ["Akademik", "Informasi", "Layanan"] },
         { name: "target", label: "Target peran", options: ["Semua", "Mahasiswa", "Dosen", "Staf Akademik"] },
@@ -1229,7 +1363,73 @@
         } else detailDialog(user, "Detail pengguna");
       } else if (action === "add-user") {
         if (isDemo()) notify("Pengelolaan pengguna nyata hanya tersedia di backend produksi.", "error");
-        else formDialog("Tambah pengguna", [{ name: "email", label: "Email kampus", type: "email" }, { name: "role", label: "Peran", options: Object.keys(roles) }], "Simpan pengguna", "admin.users.setRole");
+        else {
+          try {
+            const results = await Promise.all([
+              api("academic.list", { entity: "Mahasiswa", pageSize: 100 }),
+              api("academic.list", { entity: "Dosen", pageSize: 100 }),
+              api("academic.list", { entity: "ProgramStudi", pageSize: 100 })
+            ]);
+            const students = responseItems(results[0]).filter((item) => item.status === "aktif" && item.email_kampus);
+            const lecturers = responseItems(results[1]).filter((item) => item.status === "aktif" && item.email_kampus);
+            const programs = responseItems(results[2]).filter((item) => item.status === "aktif");
+            const relationOptions = {
+              student: students.map((item) => ({ value: item.mahasiswa_id, label: item.nama + " · " + item.nim, email: item.email_kampus })),
+              lecturer: lecturers.map((item) => ({ value: item.dosen_id, label: item.nama + (item.nidn ? " · " + item.nidn : ""), email: item.email_kampus || "" })),
+              academic_staff: programs.map((item) => ({ value: item.prodi_id, label: item.nama_prodi + " · Lingkup staf" })),
+              leadership: programs.map((item) => ({ value: item.prodi_id, label: item.nama_prodi + " · Lingkup pimpinan" })),
+              system_admin: [{ value: "", label: "Tidak memerlukan data terkait" }]
+            };
+            const userFields = [
+              { name: "nama", label: "Nama lengkap" },
+              { name: "email", label: "Email kampus", type: "email" },
+              { name: "role", label: "Peran", options: Object.keys(roles).map((value) => ({ value: value, label: roles[value] })) },
+              { name: "entitas_id", label: "Data terkait", options: [{ value: "", label: "Pilih data terkait" }], full: true }
+            ];
+            formDialog("Tambah pengguna", userFields, "Simpan pengguna", "admin.users.setRole");
+            const roleField = document.getElementById("form-role");
+            const entityField = document.getElementById("form-entitas_id");
+            const nameField = document.getElementById("form-nama");
+            const emailField = document.getElementById("form-email");
+            const setEntityOptions = () => {
+              const role = roleField.value;
+              const options = relationOptions[role] || [];
+              entityField.innerHTML = options.map((option) => '<option value="' + esc(option.value) + '">' + esc(option.label) + "</option>").join("");
+              entityField.required = role !== "system_admin";
+              entityField.disabled = !options.length;
+              entityField.insertAdjacentHTML("afterbegin", '<option value="">Pilih data terkait</option>');
+              entityField.value = "";
+            };
+            roleField.addEventListener("change", setEntityOptions);
+            entityField.addEventListener("change", () => {
+              const role = roleField.value;
+              const selected = (relationOptions[role] || []).find((option) => option.value === entityField.value);
+              if (!selected) return;
+              if (role === "student" || role === "lecturer") {
+                nameField.value = selected.label.split(" · ")[0];
+                if (selected.email) emailField.value = selected.email;
+              }
+            });
+            setEntityOptions();
+          } catch (error) {
+            notify(error.message, "error");
+          }
+        }
+      } else if (action === "student-status") {
+        const status = button.dataset.status === "aktif" ? "nonaktif" : "aktif";
+        const confirmation = status === "nonaktif" ?
+          "Mahasiswa dan akun masuk terkait akan dinonaktifkan. Lanjutkan?" :
+          "Mahasiswa dan akun masuk terkait akan diaktifkan kembali. Lanjutkan?";
+        if (window.confirm(confirmation)) await performAction("admin.students.setStatus", { mahasiswa_id: button.dataset.id, status: status });
+      } else if (action === "user-status") {
+        const status = button.dataset.status === "aktif" ? "nonaktif" : "aktif";
+        if (button.dataset.role === "student") {
+          const studentStatus = { email: button.dataset.email, status: status };
+          if (button.dataset.entity) studentStatus.mahasiswa_id = button.dataset.entity;
+          await performAction("admin.students.setStatus", studentStatus);
+        } else {
+          await performAction("admin.users.setRole", { user_id: button.dataset.id, status: status });
+        }
       } else if (action === "toggle") {
         const current = button.getAttribute("aria-checked") === "true";
         button.setAttribute("aria-checked", String(!current));
