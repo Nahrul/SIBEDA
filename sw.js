@@ -1,4 +1,4 @@
-const CACHE_NAME = "sibeda-shell-v7";
+const CACHE_NAME = "sibeda-shell-v8";
 const SHELL_FILES = [
   "./",
   "./index.html",

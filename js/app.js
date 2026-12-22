@@ -118,6 +118,7 @@
   })[char]);
   const icon = (name, size) => '<svg aria-hidden="true" width="' + (size || 20) + '" height="' + (size || 20) + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">' + (icons[name] || icons.grid) + "</svg>";
   const isDemo = () => config.demoMode === true;
+  const usesBackend = () => Boolean(state.token);
   const currentProfile = () => state.profile || demo.profile;
   const roleName = (role) => roles[role] || "Pengguna";
   const visiblePages = () => rolePages[state.role] || rolePages.student;
@@ -143,22 +144,26 @@
 
   function isConfigured() {
     return typeof config.apiUrl === "string" && config.apiUrl.trim() !== "" &&
-      typeof config.googleClientId === "string" && config.googleClientId.trim() !== "";
+      (isDemo() || typeof config.googleClientId === "string" && config.googleClientId.trim() !== "");
   }
 
   function setupScreen() {
+    const instructions = isDemo() ?
+      '<p>Mode demo memerlukan URL endpoint API Google Apps Script. Data dan perubahan akan diproses backend.</p>' +
+      '<ol><li>Buka <code>frontend/js/config.js</code>.</li><li>Pastikan <code>demoMode: true</code> dan isi <code>apiUrl</code>.</li>' +
+      '<li>Aktifkan autentikasi demo melalui Script Properties pada proyek Apps Script.</li></ol>' :
+      '<p>Mode produksi memerlukan URL Web App Google Apps Script dan Google OAuth Client ID. Keduanya wajib diisi sebelum autentikasi dan data akademik dapat digunakan.</p>' +
+      '<ol><li>Buka <code>frontend/js/config.js</code>.</li><li>Atur <code>demoMode: false</code>, lalu isi <code>apiUrl</code> dan <code>googleClientId</code>.</li>' +
+      '<li>Pastikan backend telah dikonfigurasi untuk memvalidasi domain dan daftar pengguna kampus.</li></ol>';
     document.getElementById("app").innerHTML =
       '<main class="setup-screen"><section class="setup-card" aria-labelledby="setup-title">' +
       '<div class="brand-mark" aria-hidden="true">S</div><h1 id="setup-title">SIBEDA belum dikonfigurasi</h1>' +
-      '<p>Mode produksi memerlukan URL Web App Google Apps Script dan Google OAuth Client ID. Keduanya wajib diisi sebelum autentikasi dan data akademik dapat digunakan.</p>' +
-      '<ol><li>Buka <code>frontend/js/config.js</code>.</li><li>Atur <code>demoMode: false</code>, lalu isi <code>apiUrl</code> dan <code>googleClientId</code>.</li>' +
-      '<li>Pastikan backend telah dikonfigurasi untuk memvalidasi domain dan daftar pengguna kampus.</li></ol>' +
-      '<p><strong>Mode demo tidak aktif.</strong> SIBEDA tidak akan beralih otomatis ke data contoh saat API gagal.</p></section></main>';
+      instructions + '<p><strong>SIBEDA tidak akan beralih otomatis ke data contoh saat API gagal.</strong></p></section></main>';
   }
 
   function loginScreen(message) {
     const loginContent = isDemo() ?
-      '<p>Masuk ke lingkungan pratinjau SIBEDA dengan akun demo. Data di sini sepenuhnya fiktif.</p>' +
+      '<p>Masuk dengan akun demo yang terhubung ke backend aktif. Perubahan akan tersimpan dan peran demo memakai lingkup akun yang terdaftar.</p>' +
       (message ? '<div class="error-banner" role="alert">' + esc(message) + "</div>" : "") +
       '<form id="demo-login-form" class="demo-login-form"><div class="form-field"><label for="demo-username">Username</label>' +
       '<input id="demo-username" name="username" type="text" autocomplete="username" required></div>' +
@@ -166,7 +171,7 @@
       '<input id="demo-password" name="password" type="password" autocomplete="current-password" required></div>' +
       '<button class="button primary demo-login-submit" type="submit">Masuk ke demo</button>' +
       '<p class="demo-credentials">Akun demo: <strong>demo</strong> · Password: <strong>demo123</strong></p>' +
-      '<p class="demo-login-note">Akses ini hanya untuk melihat data simulasi; tidak terhubung ke akun atau data kampus.</p></form>' :
+      '<p class="demo-login-note">Akun demo dapat menyimpan perubahan ke backend aktif dan berpindah peran. Gunakan hanya dengan data tugas/pengujian.</p></form>' :
       '<p>Gunakan akun Google kampus yang telah terdaftar. Akses dan peran Anda akan diverifikasi oleh server.</p>' +
       (message ? '<div class="error-banner" role="alert">' + esc(message) + "</div>" : "") +
       '<div id="google-signin" style="min-height:44px;margin-top:20px"></div>' +
@@ -213,14 +218,14 @@
   }
 
   async function api(action, data) {
-    if (!isConfigured()) throw new Error("Konfigurasi API dan Google OAuth belum lengkap.");
-    if (!state.token) throw new Error("Sesi masuk tidak tersedia. Silakan masuk kembali.");
+    if (!isConfigured()) throw new Error(isDemo() ? "URL API demo belum dikonfigurasi." : "Konfigurasi API dan Google OAuth belum lengkap.");
+    if (!state.token && action !== "demo.login") throw new Error("Sesi masuk tidak tersedia. Silakan masuk kembali.");
     let response;
     try {
       response = await fetch(config.apiUrl, {
         method: "POST",
         headers: { "Content-Type": "text/plain;charset=utf-8" },
-        body: JSON.stringify({ action: action, data: data || {}, idToken: state.token }),
+        body: JSON.stringify({ action: action, data: data || {}, idToken: state.token || "" }),
         cache: "no-store"
       });
     } catch (error) {
@@ -248,13 +253,7 @@
     try {
       const profile = await api("auth.me", {});
       if (!profile || !roles[profile.role]) throw new Error("Peran akun tidak dikenali. Hubungi administrator kampus.");
-      state.profile = {
-        name: profile.name || profile.nama || profile.displayName || "Pengguna SIBEDA",
-        email: profile.email || "",
-        role: profile.role,
-        initials: initials(profile.name || profile.nama || profile.displayName || "S"),
-        program: profile.program || profile.prodi || profile.unit || ""
-      };
+      state.profile = profileFromApi(profile);
       state.role = profile.role;
       state.page = visiblePages()[0] || "dashboard";
       await loadPageData(state.page);
@@ -263,6 +262,17 @@
       state.token = null;
       showLoginError(error.message);
     }
+  }
+
+  function profileFromApi(profile) {
+    const name = profile.name || profile.nama || profile.displayName || "Pengguna SIBEDA";
+    return {
+      name: name,
+      email: profile.email || "",
+      role: profile.role,
+      initials: initials(name),
+      program: profile.program || profile.prodi || profile.unit || ""
+    };
   }
 
   function initials(name) {
@@ -303,7 +313,8 @@
       '<a class="brand" href="./" aria-label="SIBEDA, ke dashboard"><span class="brand-mark" aria-hidden="true">S</span><span><strong>SIBEDA</strong><small>Sistem Informasi Akademik Kampus</small></span></a>' +
       '<p class="nav-label">Menu utama</p><nav class="nav-list" aria-label="Navigasi utama">' + nav + "</nav>" +
       '<div class="sidebar-bottom"><div class="sidebar-note">' + (isDemo() ?
-        "<strong>Semester demo</strong><br>2025/2026 · Ganjil<br><span>Data akademik sepenuhnya fiktif</span>" :
+        (usesBackend() ? "<strong>Akun demo terhubung</strong><br>Perubahan disimpan ke API aktif<br><span>Peran dan lingkup mengikuti backend</span>" :
+          "<strong>Semester demo</strong><br>2025/2026 · Ganjil<br><span>Data akademik sepenuhnya fiktif</span>") :
         "<strong>Layanan SIBEDA</strong><br>Data sesuai akses akun<br><span>Terhubung melalui API kampus</span>") + "</div>" +
       '<button class="nav-link signout-link" type="button" data-action="signout">' + icon("logout") + "<span>Keluar</span></button></div></aside>";
   }
@@ -321,7 +332,8 @@
 
   function demoBarMarkup() {
     if (!isDemo()) return "";
-    return '<div class="demo-banner"><span class="demo-label">MODE DEMO · seluruh data bersifat fiktif</span><div class="demo-controls">' +
+    const label = usesBackend() ? "MODE DEMO TERHUBUNG · perubahan tersimpan di backend aktif" : "MODE DEMO · seluruh data bersifat fiktif";
+    return '<div class="demo-banner"><span class="demo-label">' + label + '</span><div class="demo-controls">' +
       '<label for="demo-role">Pratinjau peran</label><select id="demo-role" aria-label="Pilih peran demo">' +
       Object.keys(roles).map((role) => '<option value="' + role + '"' + (state.role === role ? " selected" : "") + ">" + esc(roles[role]) + "</option>").join("") +
       "</select></div></div>";
@@ -880,12 +892,52 @@
     if (state.page === "academic") return productionAcademicPage();
     if (state.page === "settings") return productionSettingsPage();
     if (state.page === "dashboard") {
-      const values = data && typeof data === "object" ? Object.entries(data).slice(0, 4) : [];
-      const stats = values.length ? values.map((entry) => stat(entry[0], typeof entry[1] === "object" ? JSON.stringify(entry[1]) : entry[1], "chart")).join("") :
-        '<div class="card empty-state"><strong>Ringkasan tersedia</strong>API merespons tanpa ringkasan statistik yang dapat ditampilkan.</div>';
-      return heading("Ringkasan akademik", "Informasi yang dikirim backend untuk peran " + roleName(state.role) + ".") +
-        '<section class="card card-pad"><h2 style="margin:0 0 8px;color:#1e3a5f;font-size:16px">Selamat datang, ' + esc(currentProfile().name) + "</h2><p style=\"margin:0;color:#475569;font-size:12px\">Data akademik ditampilkan berdasarkan akses yang ditetapkan server.</p></section>" +
-        '<section class="stats-grid">' + stats + "</section>";
+      const summary = data && typeof data === "object" ? data : {};
+      const aggregate = summary.aggregate && typeof summary.aggregate === "object" ? summary.aggregate : {};
+      const announcements = Array.isArray(summary.announcements) ? summary.announcements : [];
+      let metrics = [];
+      if (state.role === "student") {
+        metrics = [
+          ["KRS tercatat", Number(summary.krs && summary.krs.total || 0), "clipboard"],
+          ["KRS menunggu", Number(summary.krs && summary.krs.pending || 0), "clock"],
+          ["Nilai terpublikasi", Number(summary.publishedGradesCount || 0), "chart"],
+          ["Jadwal mendatang", Array.isArray(summary.upcomingSchedule) ? summary.upcomingSchedule.length : 0, "calendar"]
+        ];
+      } else if (state.role === "lecturer") {
+        metrics = [["Kelas diampu", Number(summary.classes || 0), "book"], ["Mahasiswa", Number(summary.students || 0), "users"],
+          ["Nilai perlu diproses", Number(summary.gradesToProcess || 0), "chart"], ["Pengumuman", announcements.length, "megaphone"]];
+      } else if (state.role === "leadership") {
+        metrics = [["KRS menunggu", Number(aggregate.pendingKrs || 0), "clipboard"], ["Kelas aktif", Number(aggregate.activeClasses || 0), "book"],
+          ["Pengumuman", announcements.length, "megaphone"]];
+      } else if (state.role === "academic_staff") {
+        metrics = [["KRS menunggu", Number(summary.pendingKrs || 0), "clipboard"], ["Kelas aktif", Number(summary.activeClasses || 0), "book"],
+          ["Pengumuman", announcements.length, "megaphone"]];
+      } else {
+        metrics = [["Pengguna aktif", Number(summary.activeUsers || 0), "users"], ["Pengumuman", announcements.length, "megaphone"]];
+      }
+      const values = metrics.map((item) => item[1]);
+      const maxValue = Math.max.apply(null, values.concat([1]));
+      const stats = metrics.map((item) => stat(item[0], item[1], item[2], "Data API")).join("");
+      const bars = metrics.map((item) => {
+        const width = Math.max(0, Math.min(100, item[1] / maxValue * 100));
+        return '<div class="chart-row"><span class="chart-label">' + esc(item[0]) + '</span><div class="chart-track" role="img" aria-label="' +
+          esc(item[0] + ": " + item[1]) + '"><span class="chart-fill" style="width:' + width + '%"></span></div><strong>' +
+          esc(item[1]) + "</strong></div>";
+      }).join("");
+      const title = state.role === "student" ? "Ringkasan akademik Anda" :
+        state.role === "lecturer" ? "Aktivitas mengajar Anda" :
+        state.role === "leadership" ? "Ringkasan akademik kampus" :
+        state.role === "system_admin" ? "Pemantauan sistem & akses" : "Ringkasan akademik";
+      const insight = state.role === "student" ? Number(summary.krs && summary.krs.pending || 0) + " pengajuan KRS Anda masih menunggu." :
+        state.role === "lecturer" ? Number(summary.gradesToProcess || 0) + " nilai perlu diproses pada kelas Anda." :
+        state.role === "leadership" ? Number(aggregate.pendingKrs || 0) + " pengajuan KRS menunggu tinjauan dalam lingkup laporan." :
+        state.role === "academic_staff" ? Number(summary.pendingKrs || 0) + " pengajuan KRS menunggu tindak lanjut." :
+        Number(summary.activeUsers || 0) + " akun aktif terdaftar di sistem.";
+      return heading(title, "Ringkasan dihitung dari data backend sesuai peran dan lingkup akses Anda.") +
+        '<section class="card card-pad"><h2 style="margin:0 0 8px;color:#1e3a5f;font-size:16px">Selamat datang, ' + esc(currentProfile().name) + "</h2><p style=\"margin:0;color:#475569;font-size:12px\">Data berikut dimuat dari backend dan perubahan akan tersimpan di layanan tersebut.</p></section>" +
+        '<section class="stats-grid" aria-label="Ringkasan statistik">' + stats + "</section>" +
+        '<section class="card analytics-card"><div class="card-pad">' + cardTitle("Indikator peran Anda", "Jumlah aktual yang dikirim oleh API SIBEDA") +
+        '<div class="chart-rows">' + bars + '</div><p class="chart-insight">' + esc(insight) + "</p></div></section>";
     }
     let rows = responseItems(data);
     if (state.page === "reports" && !rows.length && data && typeof data === "object") {
@@ -916,7 +968,7 @@
   function pageContent() {
     if (state.loading) return heading(labelForPage(state.page), "Memuat data dari layanan SIBEDA…") +
       '<section class="card empty-state" aria-live="polite"><strong>Sedang memuat</strong>Mohon tunggu sebentar.</section>';
-    if (!isDemo()) return productionDataPage();
+    if (!isDemo() || usesBackend()) return productionDataPage();
     switch (state.page) {
       case "dashboard": return demoDashboard();
       case "academic": return demoAcademicPage();
@@ -932,7 +984,7 @@
 
   function render() {
     const app = document.getElementById("app");
-    if (!isDemo() && !isConfigured()) {
+    if (!isConfigured()) {
       setupScreen();
       return;
     }
@@ -977,7 +1029,7 @@
   }
 
   async function loadPageData(page) {
-    if (isDemo()) return;
+    if (isDemo() && !usesBackend()) return;
     if (page === "settings" && state.role !== "system_admin") return;
     const action = apiPages[page];
     if (!action) return;
@@ -1034,7 +1086,7 @@
       state.selectedGradeIds = [];
       state.selectedSemesterId = "";
     }
-    if (isDemo()) render();
+    if (isDemo() && !usesBackend()) render();
     else loadPageData(page);
     closeMenu();
     window.history.replaceState(null, "", "#" + page);
@@ -1111,7 +1163,7 @@
   }
 
   async function performAction(action, data) {
-    if (isDemo()) {
+    if (isDemo() && !usesBackend()) {
       switch (action) {
         case "krs.submit":
           state.krs.forEach((item) => { item.status = "Diajukan"; });
@@ -1192,9 +1244,9 @@
         if (isDemo()) { state.demoAuthenticated = false; state.page = "dashboard"; render(); notify("Anda telah keluar dari sesi demo."); }
         else { state.page = "dashboard"; loginScreen("Anda telah keluar dari sesi SIBEDA."); }
       } else if (action === "refresh" || action === "retry") {
-        if (isDemo()) { render(); notify("Data pratinjau diperbarui."); } else loadPageData(state.page);
+        if (isDemo() && !usesBackend()) { render(); notify("Data pratinjau diperbarui."); } else loadPageData(state.page);
       } else if (action === "notifications") {
-        if (isDemo()) openDialog("Notifikasi", '<p>Periode pengisian KRS semester ganjil dibuka mulai 18 Agustus.</p><p>3 nilai telah dipublikasikan pada semester sebelumnya.</p>', '<button class="button" type="button" data-action="close-dialog">Tutup</button>');
+        if (isDemo() && !usesBackend()) openDialog("Notifikasi", '<p>Periode pengisian KRS semester ganjil dibuka mulai 18 Agustus.</p><p>3 nilai telah dipublikasikan pada semester sebelumnya.</p>', '<button class="button" type="button" data-action="close-dialog">Tutup</button>');
         else navigate("announcements");
       } else if (action === "profile") {
         const profile = currentProfile();
@@ -1203,7 +1255,7 @@
       else if (action === "backdrop" && event.target === button) closeDialog();
       else if (action === "month-prev" || action === "month-next") notify("Kalender demo menampilkan semester berjalan.");
       else if (action === "add-academic") {
-        if (isDemo()) {
+        if (isDemo() && !usesBackend()) {
           formDialog("Tambah data akademik", [
             { name: "code", label: "Kode", placeholder: "Contoh: IF310" }, { name: "name", label: "Nama" },
             { name: "type", label: "Jenis data", options: ["Mata Kuliah", "Mahasiswa", "Dosen", "Program Studi", "Semester"] },
@@ -1289,7 +1341,7 @@
         }
       }
       else if (action === "add-class") {
-        if (isDemo()) {
+        if (isDemo() && !usesBackend()) {
           formDialog("Buat kelas kuliah", [
             { name: "code", label: "Kode kelas", placeholder: "IF310-A" }, { name: "name", label: "Mata kuliah" },
             { name: "lecturer", label: "Dosen pengampu" }, { name: "day", label: "Hari", options: ["Senin", "Selasa", "Rabu", "Kamis", "Jumat"] },
@@ -1326,7 +1378,7 @@
           notify(error.message, "error");
         }
       }
-      else if (action === "add-announcement") formDialog("Buat pengumuman", isDemo() ? [
+      else if (action === "add-announcement") formDialog("Buat pengumuman", isDemo() && !usesBackend() ? [
         { name: "title", label: "Judul", full: true }, { name: "category", label: "Kategori", options: ["Akademik", "Informasi", "Layanan"] },
         { name: "target", label: "Target peran", options: ["Semua", "Mahasiswa", "Dosen", "Staf Akademik"] },
         { name: "body", label: "Isi pengumuman", multiline: true, full: true }
@@ -1342,7 +1394,7 @@
         { name: "status", label: "Status", options: [{ value: "draf", label: "Draf" }, { value: "terbit", label: "Terbit" }, { value: "nonaktif", label: "Nonaktif" }] }
       ], "Simpan draf", "announcements.save");
       else if (action === "add-krs") {
-        if (!isDemo()) {
+        if (usesBackend()) {
           notify("Pilih kelas dari daftar API terlebih dahulu untuk mengajukan KRS.", "error");
           return;
         }
@@ -1361,7 +1413,7 @@
         });
         closeDialog(); render(); notify(checked.length + " mata kuliah ditambahkan ke draf KRS demo.");
       } else if (action === "submit-krs") {
-        if (!isDemo()) {
+        if (usesBackend()) {
           if (!state.selectedClasses.length) {
             notify("Pilih sedikitnya satu kelas dari daftar API sebelum mengajukan KRS.", "error");
             return;
@@ -1379,7 +1431,7 @@
           state.krs.reduce((sum, item) => sum + Number(item.sks || 0), 0) + " SKS</strong></p><p>Dalam mode produksi, backend akan memvalidasi periode, batas SKS, jadwal, dan kapasitas kelas.</p>",
           '<button class="button" type="button" data-action="close-dialog">Periksa lagi</button><button class="button primary" type="button" data-action="confirm-submit-krs">Ajukan KRS</button>');
       } else if (action === "confirm-submit-krs") {
-        if (isDemo()) {
+        if (!usesBackend()) {
           await performAction("krs.submit", { semester: "2025-GEN", kelasIds: state.krs.map((item) => item.id) });
         } else {
           await performAction("krs.submit", {
@@ -1395,7 +1447,7 @@
         const form = document.getElementById("action-form");
         if (form) { form.dataset.index = String(index); form.dataset.record = JSON.stringify(demo.grades[index]); }
       } else if (action === "grade-production") {
-        formDialog("Input nilai", isDemo() ? [
+        formDialog("Input nilai", isDemo() && !usesBackend() ? [
           { name: "kelasId", label: "ID kelas" },
           { name: "recordId", label: "ID peserta / KRS" },
           { name: "nilaiAngka", label: "Nilai angka (0–100)", type: "number" }
@@ -1404,17 +1456,17 @@
           { name: "nilai_angka", label: "Nilai angka (0–100)", type: "number" }
         ], "Simpan draf nilai", "grades.save");
       } else if (action === "publish-grades") {
-        openDialog("Publikasikan nilai", isDemo() ?
+        openDialog("Publikasikan nilai", isDemo() && !usesBackend() ?
           "<p>Nilai hanya dapat dipublikasikan setelah ditinjau dan divalidasi oleh peran yang berwenang.</p><p>Dalam demo, tindakan ini tidak mengubah data nilai.</p>" :
           "<p>Nilai akan dikirim ke backend untuk divalidasi dan dipublikasikan sesuai kewenangan akun Anda.</p>",
           '<button class="button" type="button" data-action="close-dialog">Batal</button><button class="button primary" type="button" data-action="confirm-publish">Lanjutkan</button>');
       } else if (action === "confirm-publish") {
-        if (isDemo()) { closeDialog(); notify("Publikasi tidak dijalankan dalam mode demo.", "error"); }
+        if (isDemo() && !usesBackend()) { closeDialog(); notify("Publikasi tidak dijalankan dalam mode demo.", "error"); }
         else if (!state.selectedGradeIds.length) {
           notify("Pilih setidaknya satu nilai berdasarkan nilai_id.", "error");
         } else performAction("grades.publish", { nilai_ids: state.selectedGradeIds.slice() });
       } else if (action === "export-report") {
-        if (isDemo()) {
+        if (isDemo() && !usesBackend()) {
           downloadCsv("sibeda-laporan-akademik-demo.csv", [["Semester", "Mahasiswa Aktif"], ["2023/2024 Genap", 2100], ["2024/2025 Ganjil", 2250], ["2024/2025 Genap", 2350], ["2025/2026 Ganjil", 2480]]);
           notify("Laporan demo diunduh. Isinya hanya data fiktif.");
         } else {
@@ -1431,7 +1483,7 @@
           }
         }
       } else if (action === "print-khs") {
-        if (isDemo()) {
+        if (isDemo() && !usesBackend()) {
           downloadCsv("sibeda-khs-demo.csv", [["Kode", "Mata Kuliah", "SKS", "Nilai Angka", "Nilai Huruf", "Semester"]].concat(
             demo.grades.filter((item) => item.status === "Dipublikasikan").map((item) => [item.code, item.name, item.sks, item.score, item.letter, item.semester])
           ));
@@ -1439,7 +1491,7 @@
         } else notify("Unduhan resmi memerlukan ekspor dari backend kampus.", "error");
       } else if (action === "detail") {
         const id = button.dataset.id;
-        const item = demo.academic.find((row) => row.code === id) || demo.classes.find((row) => row.id === id || row.code === id) || demo.grades.find((row) => row.code === id);
+        const item = !usesBackend() && (demo.academic.find((row) => row.code === id) || demo.classes.find((row) => row.id === id || row.code === id) || demo.grades.find((row) => row.code === id));
         detailDialog(item || { Kode: id, Informasi: "Data demo fiktif" }, "Rincian data");
       } else if (action === "user-detail") {
         const user = demo.users[Number(button.dataset.index)];
@@ -1448,7 +1500,7 @@
             '<button class="button" type="button" data-action="close-dialog">Tutup</button><button class="button primary" type="button" data-action="close-dialog">Selesai</button>');
         } else detailDialog(user, "Detail pengguna");
       } else if (action === "add-user") {
-        if (isDemo()) notify("Pengelolaan pengguna nyata hanya tersedia di backend produksi.", "error");
+        if (isDemo() && !usesBackend()) notify("Pengelolaan pengguna nyata hanya tersedia di backend produksi.", "error");
         else {
           try {
             const results = await Promise.all([
@@ -1519,7 +1571,7 @@
       } else if (action === "toggle") {
         const current = button.getAttribute("aria-checked") === "true";
         button.setAttribute("aria-checked", String(!current));
-        if (!isDemo()) {
+        if (!isDemo() || usesBackend()) {
           button.setAttribute("aria-checked", String(current));
           notify("Pengaturan tidak disimpan. Coba lagi setelah layanan tersedia.", "error");
         } else notify("Preferensi demo diperbarui sementara.");
@@ -1529,11 +1581,35 @@
     document.addEventListener("change", async (event) => {
       const target = event.target;
       if (target.id === "demo-role" && isDemo()) {
-        state.role = target.value;
-        state.profile = demoProfileForRole(state.role);
-        state.page = visiblePages()[0] || "dashboard";
-        state.filters = { query: "", status: "Semua", announcement: "Semua", type: "Semua jenis data", day: "Semua hari", semester: "2025/2026 Ganjil" };
-        render();
+        if (usesBackend()) {
+          const previousRole = state.role;
+          target.disabled = true;
+          try {
+            const session = await api("demo.role.switch", { role: target.value });
+            if (!session || !session.sessionToken || !session.profile || !roles[session.profile.role]) {
+              throw new Error("Backend tidak dapat mengganti peran sesi demo.");
+            }
+            state.token = session.sessionToken;
+            state.role = session.profile.role;
+            state.profile = profileFromApi(session.profile);
+            state.page = "dashboard";
+            state.filters = { query: "", status: "Semua", announcement: "Semua", type: "Semua jenis data", day: "Semua hari", semester: "2025/2026 Ganjil" };
+            state.selectedClasses = [];
+            state.selectedGradeIds = [];
+            state.selectedSemesterId = "";
+            await loadPageData(state.page);
+          } catch (error) {
+            state.role = previousRole;
+            render();
+            notify(error.message, "error");
+          }
+        } else {
+          state.role = target.value;
+          state.profile = demoProfileForRole(state.role);
+          state.page = visiblePages()[0] || "dashboard";
+          state.filters = { query: "", status: "Semua", announcement: "Semua", type: "Semua jenis data", day: "Semua hari", semester: "2025/2026 Ganjil" };
+          render();
+        }
       } else if (target.matches("[data-select-class]")) {
         const id = target.dataset.selectClass;
         const semesterId = target.dataset.semesterId || "";
@@ -1562,11 +1638,11 @@
         render();
       } else if (target.matches('[data-filter="status"]')) {
         state.filters.status = target.value;
-        if (isDemo()) render();
+        if (isDemo() && !usesBackend()) render();
         else loadPageData(state.page);
       } else if (target.matches('[data-filter="type"], [data-filter="day"], [data-filter="semester"]')) {
         state.filters[target.dataset.filter] = target.value;
-        if (isDemo()) render();
+        if (isDemo() && !usesBackend()) render();
         else loadPageData(state.page);
       } else if (target.matches('[role="switch"]')) {
         const current = target.getAttribute("aria-checked") === "true";
@@ -1585,7 +1661,7 @@
         if (newInput) { newInput.focus(); try { newInput.setSelectionRange(selectionStart, selectionStart); } catch (error) {} }
         const main = document.getElementById("main-content");
         if (main) main.scrollTop = position;
-        if (!isDemo() && ["academic", "classes", "announcements", "settings"].includes(state.page)) {
+        if (usesBackend() && ["academic", "classes", "announcements", "settings"].includes(state.page)) {
           window.clearTimeout(searchTimer);
           const searchPage = state.page;
           searchTimer = window.setTimeout(() => {
@@ -1620,25 +1696,36 @@
         const credentials = new FormData(demoLoginForm);
         const username = String(credentials.get("username") || "").trim();
         const password = String(credentials.get("password") || "");
-        if (username !== "demo" || password !== "demo123") {
-          const error = document.createElement("div");
-          error.className = "error-banner demo-login-error";
-          error.setAttribute("role", "alert");
-          error.textContent = "Username atau password demo tidak sesuai.";
-          const previous = demoLoginForm.querySelector(".demo-login-error");
-          if (previous) previous.remove();
-          demoLoginForm.insertBefore(error, demoLoginForm.querySelector(".demo-login-submit"));
+        const submit = demoLoginForm.querySelector(".demo-login-submit");
+        submit.disabled = true;
+        const previous = demoLoginForm.querySelector(".demo-login-error");
+        if (previous) previous.remove();
+        try {
+          const session = await api("demo.login", {
+            username: username,
+            password: password,
+            role: roles[config.demoRole] ? config.demoRole : "system_admin"
+          });
+          if (!session || !session.sessionToken || !session.profile || !roles[session.profile.role]) {
+            throw new Error("Backend mengirimkan sesi demo yang tidak valid.");
+          }
+          state.token = session.sessionToken;
+          state.demoAuthenticated = true;
+          state.role = session.profile.role;
+          state.profile = profileFromApi(session.profile);
+          state.page = "dashboard";
+          await loadPageData(state.page);
+          announce("Berhasil masuk ke demo SIBEDA sebagai " + roleName(state.role) + ".");
+        } catch (error) {
+          const banner = document.createElement("div");
+          banner.className = "error-banner demo-login-error";
+          banner.setAttribute("role", "alert");
+          banner.textContent = error.message;
+          demoLoginForm.insertBefore(banner, submit);
           demoLoginForm.querySelector("#demo-password").value = "";
           demoLoginForm.querySelector("#demo-password").focus();
-          return;
+          submit.disabled = false;
         }
-        state.demoAuthenticated = true;
-        state.role = roles[config.demoRole] ? config.demoRole : "academic_staff";
-        state.profile = demoProfileForRole(state.role);
-        state.krs = demo.krs.map((item) => Object.assign({}, item));
-        state.page = "dashboard";
-        render();
-        announce("Berhasil masuk ke demo SIBEDA sebagai " + roleName(state.role) + ".");
         return;
       }
       const form = event.target.closest("#action-form");
@@ -1666,11 +1753,11 @@
           delete data.nilai_angka;
         }
       }
-      if (form.dataset.formAction === "academic.save" && !isDemo()) {
+      if (form.dataset.formAction === "academic.save" && usesBackend()) {
         await performAction(form.dataset.formAction, { entity: apiAcademicEntity(), record: data });
         return;
       }
-      if (form.dataset.formAction === "classes.save" && !isDemo()) {
+      if (form.dataset.formAction === "classes.save" && usesBackend()) {
         const record = {
           mk_id: data.mk_id,
           semester_id: data.semester_id,
@@ -1687,11 +1774,11 @@
         await performAction(form.dataset.formAction, { record: record, schedule: schedule });
         return;
       }
-      if (form.dataset.formAction === "announcements.save" && !isDemo()) {
+      if (form.dataset.formAction === "announcements.save" && usesBackend()) {
         await performAction(form.dataset.formAction, { record: data });
         return;
       }
-      if (form.dataset.formAction === "announcements.save") {
+      if (form.dataset.formAction === "announcements.save" && !usesBackend()) {
         data.targetPeran = data.target;
         delete data.target;
       }
@@ -1737,7 +1824,7 @@
   });
 
   function init() {
-    if (!isDemo() && !isConfigured()) {
+    if (!isConfigured()) {
       setupScreen();
       return;
     }

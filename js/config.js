@@ -1,8 +1,7 @@
-/* Demo is intentionally on for local preview. Set demoMode=false and fill both
-   public deployment values before connecting this static frontend to production. */
+/* Coursework demo uses the configured API. Set demoMode=false before production. */
 window.SIBEDA_CONFIG = Object.freeze({
   demoMode: true,
-  apiUrl: "https://script.google.com/macros/s/AKfycbzCX_KQkXYCleiIXPIZwpu5pZdGbfbwW75OZKIXYR7SavY6EBFpOa_elIw6RhdFrpG3/exec",
+  apiUrl: "https://script.google.com/macros/s/AKfycbxFA2xBXkkHFAxj8EVrbJgrP-W4XAFN7CnLjh8JOv-PinG5RDn4cdq3utIEWzkPhOEs/exec",
   googleClientId: "503769368605-nvmcss0lls7d8tcs1g6sb7613p3iscv5.apps.googleusercontent.com",
-  demoRole: "academic_staff"
+  demoRole: "system_admin"
 });
