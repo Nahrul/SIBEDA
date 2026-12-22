@@ -99,6 +99,7 @@
     role: config.demoRole && roles[config.demoRole] ? config.demoRole : "academic_staff",
     profile: null,
     token: null,
+    demoAuthenticated: false,
     krs: [],
     selectedClasses: [],
     selectedSemesterId: "",
@@ -156,14 +157,26 @@
   }
 
   function loginScreen(message) {
-    document.getElementById("app").innerHTML =
-      '<main class="setup-screen"><section class="setup-card" aria-labelledby="login-title">' +
-      '<div class="brand-mark" aria-hidden="true">S</div><p class="eyebrow">Portal akademik kampus</p><h1 id="login-title">Masuk ke SIBEDA</h1>' +
+    const loginContent = isDemo() ?
+      '<p>Masuk ke lingkungan pratinjau SIBEDA dengan akun demo. Data di sini sepenuhnya fiktif.</p>' +
+      (message ? '<div class="error-banner" role="alert">' + esc(message) + "</div>" : "") +
+      '<form id="demo-login-form" class="demo-login-form"><div class="form-field"><label for="demo-username">Username</label>' +
+      '<input id="demo-username" name="username" type="text" autocomplete="username" required></div>' +
+      '<div class="form-field"><label for="demo-password">Password</label>' +
+      '<input id="demo-password" name="password" type="password" autocomplete="current-password" required></div>' +
+      '<button class="button primary demo-login-submit" type="submit">Masuk ke demo</button>' +
+      '<p class="demo-credentials">Akun demo: <strong>demo</strong> · Password: <strong>demo123</strong></p>' +
+      '<p class="demo-login-note">Akses ini hanya untuk melihat data simulasi; tidak terhubung ke akun atau data kampus.</p></form>' :
       '<p>Gunakan akun Google kampus yang telah terdaftar. Akses dan peran Anda akan diverifikasi oleh server.</p>' +
       (message ? '<div class="error-banner" role="alert">' + esc(message) + "</div>" : "") +
       '<div id="google-signin" style="min-height:44px;margin-top:20px"></div>' +
-      '<p class="caption" style="margin:15px 0 0;font-size:11px">ID token hanya disimpan sementara di memori halaman dan dikirim langsung ke API melalui body permintaan.</p></section></main>';
-    loadGoogleIdentity();
+      '<p class="caption" style="margin:15px 0 0;font-size:11px">ID token hanya disimpan sementara di memori halaman dan dikirim langsung ke API melalui body permintaan.</p>';
+    document.getElementById("app").innerHTML =
+      '<main class="setup-screen"><section class="setup-card login-card" aria-labelledby="login-title">' +
+      '<div class="brand-mark" aria-hidden="true">S</div><p class="eyebrow">Portal akademik kampus</p><h1 id="login-title">Masuk ke SIBEDA</h1>' +
+      loginContent + "</section></main>";
+    document.title = "Masuk — SIBEDA";
+    if (!isDemo()) loadGoogleIdentity();
   }
 
   function loadGoogleIdentity() {
@@ -334,6 +347,52 @@
       "</strong>" + (extra ? '<span class="stat-change">' + esc(extra) + "</span>" : "") + '</div><span class="stat-icon">' + icon(iconName, 19) + "</span></article>";
   }
 
+  function dashboardAnalytics(role) {
+    let title;
+    let subtitle;
+    let rows;
+    let maxValue;
+    if (role === "student") {
+      title = "Perkembangan IP semester";
+      subtitle = "Tren hasil studi Anda · skala maksimum 4,00";
+      rows = [["2024/2025 Ganjil", 3.35, "3,35"], ["2024/2025 Genap", 3.54, "3,54"], ["2025/2026 Ganjil", 3.72, "3,72"]];
+      maxValue = 4;
+    } else if (role === "lecturer") {
+      title = "Progres input nilai";
+      subtitle = "Kelengkapan nilai pada kelas yang Anda ampu";
+      rows = [["Pemrograman Web · IF201", 86, "86%"], ["Struktur Data · IF210", 68, "68%"], ["Rekayasa Perangkat Lunak · IF302", 74, "74%"], ["Jaringan Komputer · IF220", 92, "92%"]];
+      maxValue = 100;
+    } else if (role === "leadership") {
+      title = "Tren mahasiswa aktif";
+      subtitle = "Jumlah mahasiswa aktif per semester";
+      rows = [["2023/2024 Genap", 2190, "2.190"], ["2024/2025 Ganjil", 2280, "2.280"], ["2024/2025 Genap", 2390, "2.390"], ["2025/2026 Ganjil", 2480, "2.480"]];
+      maxValue = 2600;
+    } else if (role === "system_admin") {
+      title = "Kesehatan sistem";
+      subtitle = "Indikator kesiapan data untuk pratinjau demo";
+      rows = [["Akun aktif", 98, "98%"], ["Kelengkapan profil", 94, "94%"], ["Kelas terjadwal", 96, "96%"], ["Audit akses", 100, "100%"]];
+      maxValue = 100;
+    } else {
+      title = "Kesiapan operasional akademik";
+      subtitle = "Kelengkapan data semester 2025/2026 Ganjil";
+      rows = [["Data mahasiswa", 94, "94%"], ["Pengajuan KRS", 78, "78%"], ["Publikasi nilai", 91, "91%"], ["Jadwal perkuliahan", 97, "97%"]];
+      maxValue = 100;
+    }
+    const bars = rows.map((row) => {
+      const width = Math.max(0, Math.min(100, Number(row[1]) / maxValue * 100));
+      return '<div class="chart-row"><span class="chart-label">' + esc(row[0]) + '</span><div class="chart-track" role="img" aria-label="' +
+        esc(row[0] + ": " + row[2]) + '"><span class="chart-fill" style="width:' + width + '%"></span></div><strong>' +
+        esc(row[2]) + "</strong></div>";
+    }).join("");
+    const insight = role === "student" ? "IP semester ini meningkat dibandingkan dua semester sebelumnya." :
+      role === "lecturer" ? "Kelas IF210 memiliki nilai yang paling perlu ditindaklanjuti." :
+      role === "leadership" ? "Jumlah mahasiswa aktif menunjukkan tren pertumbuhan positif." :
+      role === "system_admin" ? "Seluruh indikator demo berada di atas 90%." :
+      "Prioritaskan tindak lanjut pengajuan KRS yang masih menunggu.";
+    return '<section class="card analytics-card"><div class="card-pad">' + cardTitle(title, subtitle) +
+      '<div class="chart-rows">' + bars + '</div><p class="chart-insight"><span aria-hidden="true">↗</span> ' + esc(insight) + "</p></div></section>";
+  }
+
   function demoDashboard() {
     const role = state.role;
     const greeting = (role === "student" ? "Selamat datang kembali, " : "Selamat pagi, ") + currentProfile().name + "!";
@@ -353,6 +412,11 @@
         stat("Kelas berjalan", "84", "book", "Semester ini") +
         stat("Program studi", "12", "report", "Di 5 fakultas") +
         stat("Kelengkapan nilai", "91%", "chart", "Pembaruan terakhir");
+    } else if (role === "system_admin") {
+      stats = stat("Akun aktif", "312", "users", "Seluruh peran") +
+        stat("Akses ditinjau", "4", "settings", "Menunggu pemeriksaan") +
+        stat("Aktivitas audit", "128", "report", "7 hari terakhir") +
+        stat("Ketersediaan layanan", "99,8%", "check", "Status simulasi");
     } else {
       stats = stat("Mahasiswa aktif", "2.480", "users", "↑ 4,8% dari semester lalu") +
         stat("Kelas berjalan", "84", "book", "12 program studi") +
@@ -361,25 +425,41 @@
     }
     const pageTitle = role === "student" ? "Ringkasan akademik Anda" :
       role === "lecturer" ? "Aktivitas mengajar Anda" :
-      role === "leadership" ? "Ringkasan akademik kampus" : "Ringkasan akademik";
+      role === "leadership" ? "Ringkasan akademik kampus" :
+      role === "system_admin" ? "Pemantauan sistem & akses" : "Ringkasan akademik";
     const welcomeText = role === "student" ? "Pantau rencana studi, jadwal kuliah, dan hasil akademik Anda dalam satu tempat." :
       role === "lecturer" ? "Berikut ringkasan kelas dan aktivitas akademik yang perlu Anda tindak lanjuti." :
       role === "leadership" ? "Ikhtisar agregat akademik untuk membantu pemantauan capaian semester berjalan." :
+      role === "system_admin" ? "Pantau akses pengguna, audit, dan kesiapan layanan sistem dalam satu tampilan." :
       "Semua informasi operasional akademik kampus, tersaji ringkas untuk hari ini.";
     const next = role === "student"
       ? [["08.00", "Struktur Data", "IF210-A · Lab Komputer 2"], ["10.00", "Rekayasa Perangkat Lunak", "IF302-B · Ruang 304"], ["13.00", "Pengantar Sistem Informasi", "SI101-A · Ruang 208"]]
       : role === "lecturer"
         ? [["09.00", "Pemrograman Web", "IF201-A · Ruang 305"], ["13.00", "Bimbingan akademik", "Ruang dosen · FIK"]]
+        : role === "system_admin"
+          ? [["09.00", "Tinjauan permintaan akses", "4 permintaan menunggu"], ["11.00", "Pemeriksaan audit sistem", "128 aktivitas · 7 hari"], ["14.00", "Pemeriksaan integritas data", "Semua layanan beroperasi"]]
         : [["08.00", "Struktur Data · IF210-A", "Lab Komputer 2 · Dr. Ratna Sari"], ["10.00", "Rekayasa Perangkat Lunak", "Ruang 304 · Budi Prasetyo"], ["13.00", "Pengantar Sistem Informasi", "Ruang 208 · Dewi Anggraini"]];
     const schedule = next.map((row) => '<div class="agenda-item"><span class="agenda-time">' + esc(row[0]) +
       '</span><span class="agenda-line"></span><span class="agenda-copy"><strong>' + esc(row[1]) + "</strong><span>" + esc(row[2]) + "</span></span></div>").join("");
     const announcements = demo.announcements.slice(0, 2).map((item) =>
       '<div class="announcement-row"><span class="announcement-icon">' + icon("megaphone", 17) + '</span><div><strong>' +
       esc(item.title) + "</strong><small>" + esc(item.date) + " · " + esc(item.target) + "</small></div></div>").join("");
-    return heading(pageTitle, "Semester 2025/2026 Ganjil · diperbarui hari ini", '<button class="button" type="button" data-page="classes">' + icon("calendar", 16) + "Agenda akademik</button>") +
+    const operationalTitle = role === "system_admin" ? "Status layanan sistem" : "Periode akademik";
+    const operationalSubtitle = role === "system_admin" ? "Pemantauan lingkungan demo" : "Semester 2025/2026 Ganjil";
+    const firstProgressLabel = role === "system_admin" ? "Ketersediaan API simulasi" : "Semester berjalan";
+    const firstProgressValue = role === "system_admin" ? "99,8%" : "Hari ke-3 dari 150";
+    const secondProgressLabel = role === "system_admin" ? "Akun dengan peran tervalidasi" : "Pengisian KRS";
+    const secondProgressValue = role === "system_admin" ? "98%" : "18–29 Agu";
+    const secondProgressWidth = role === "system_admin" ? "98%" : "24%";
+    const headingSubtitle = role === "system_admin" ? "Ringkasan akses pengguna, audit, dan status layanan simulasi." : "Semester 2025/2026 Ganjil · diperbarui hari ini";
+    const headingAction = role === "system_admin" ?
+      '<button class="button" type="button" data-page="settings">' + icon("settings", 16) + "Kelola pengguna</button>" :
+      '<button class="button" type="button" data-page="classes">' + icon("calendar", 16) + "Agenda akademik</button>";
+    return heading(pageTitle, headingSubtitle, headingAction) +
       '<section class="welcome-panel"><div><p class="eyebrow" style="color:#c6d6eb">Rabu, 20 Agustus 2025</p><h2>' + esc(greeting) + "</h2><p>" + welcomeText +
       '</p></div><div class="welcome-date"><strong>20</strong><span>Agustus 2025</span></div></section>' +
       '<section class="stats-grid" aria-label="Ringkasan statistik">' + stats + "</section>" +
+      dashboardAnalytics(role) +
       '<div class="dashboard-grid"><div class="dashboard-main"><section class="card card-pad">' +
       cardTitle(role === "student" ? "Jadwal kuliah Anda" : role === "lecturer" ? "Agenda mengajar" : "Jadwal akademik hari ini", "Rabu, 20 Agustus 2025", '<button class="text-link" type="button" data-page="classes">Lihat jadwal →</button>') +
       '<div class="agenda-list">' + schedule + "</div></section>" +
@@ -390,9 +470,11 @@
       ["Min", "Sen", "Sel", "Rab", "Kam", "Jum", "Sab"].map((day) => '<span class="weekday">' + day + "</span>").join("") +
       Array.from({ length: 35 }, (_, i) => { const date = i - 4; if (date < 1 || date > 31) return "<span></span>"; return '<span class="' + (date === 20 ? "today" : [18, 22, 29].includes(date) ? "has-event" : "") + '">' + date + "</span>"; }).join("") +
       "</div><p style=\"margin:14px 0 0;color:#64748b;font-size:10px\">● 18 Agu · Periode KRS dimulai</p></section>" +
-      '<section class="card card-pad">' + cardTitle("Periode akademik", "Semester 2025/2026 Ganjil") +
-      '<div class="progress-label"><span>Semester berjalan</span><strong>Hari ke-3 dari 150</strong></div><div class="progress-track"><span style="width:8%"></span></div>' +
-      '<div class="progress-label"><span>Pengisian KRS</span><strong>18–29 Agu</strong></div><div class="progress-track"><span style="width:24%;background:#f5a623"></span></div></section></aside></div>';
+      '<section class="card card-pad">' + cardTitle(operationalTitle, operationalSubtitle) +
+      '<div class="progress-label"><span>' + esc(firstProgressLabel) + '</span><strong>' + esc(firstProgressValue) + '</strong></div><div class="progress-track"><span style="width:' +
+      (role === "system_admin" ? "99.8%" : "8%") + '"></span></div>' +
+      '<div class="progress-label"><span>' + esc(secondProgressLabel) + '</span><strong>' + esc(secondProgressValue) + '</strong></div><div class="progress-track"><span style="width:' +
+      secondProgressWidth + ';background:#f5a623"></span></div></section></aside></div>';
   }
 
   function headingForPage(key, title, subtitle, action) {
@@ -854,6 +936,10 @@
       setupScreen();
       return;
     }
+    if (isDemo() && !state.demoAuthenticated) {
+      loginScreen();
+      return;
+    }
     if (!isDemo() && !state.token) {
       loginScreen();
       return;
@@ -1103,7 +1189,7 @@
       } else if (action === "close-menu") closeMenu();
       else if (action === "signout") {
         state.token = null; state.profile = null; state.pageData = null;
-        if (isDemo()) { state.role = config.demoRole || "academic_staff"; state.profile = demoProfileForRole(state.role); state.page = "dashboard"; render(); notify("Anda kembali ke beranda demo."); }
+        if (isDemo()) { state.demoAuthenticated = false; state.page = "dashboard"; render(); notify("Anda telah keluar dari sesi demo."); }
         else { state.page = "dashboard"; loginScreen("Anda telah keluar dari sesi SIBEDA."); }
       } else if (action === "refresh" || action === "retry") {
         if (isDemo()) { render(); notify("Data pratinjau diperbarui."); } else loadPageData(state.page);
@@ -1527,6 +1613,34 @@
     });
 
     document.addEventListener("submit", async (event) => {
+      const demoLoginForm = event.target.closest("#demo-login-form");
+      if (demoLoginForm) {
+        event.preventDefault();
+        if (!demoLoginForm.reportValidity()) return;
+        const credentials = new FormData(demoLoginForm);
+        const username = String(credentials.get("username") || "").trim();
+        const password = String(credentials.get("password") || "");
+        if (username !== "demo" || password !== "demo123") {
+          const error = document.createElement("div");
+          error.className = "error-banner demo-login-error";
+          error.setAttribute("role", "alert");
+          error.textContent = "Username atau password demo tidak sesuai.";
+          const previous = demoLoginForm.querySelector(".demo-login-error");
+          if (previous) previous.remove();
+          demoLoginForm.insertBefore(error, demoLoginForm.querySelector(".demo-login-submit"));
+          demoLoginForm.querySelector("#demo-password").value = "";
+          demoLoginForm.querySelector("#demo-password").focus();
+          return;
+        }
+        state.demoAuthenticated = true;
+        state.role = roles[config.demoRole] ? config.demoRole : "academic_staff";
+        state.profile = demoProfileForRole(state.role);
+        state.krs = demo.krs.map((item) => Object.assign({}, item));
+        state.page = "dashboard";
+        render();
+        announce("Berhasil masuk ke demo SIBEDA sebagai " + roleName(state.role) + ".");
+        return;
+      }
       const form = event.target.closest("#action-form");
       if (!form) return;
       event.preventDefault();
@@ -1629,8 +1743,6 @@
     }
     if (isDemo()) {
       state.role = roles[config.demoRole] ? config.demoRole : "academic_staff";
-      state.profile = demoProfileForRole(state.role);
-      state.krs = demo.krs.map((item) => Object.assign({}, item));
       const hashPage = window.location.hash.slice(1);
       if (visiblePages().includes(hashPage)) state.page = hashPage;
       render();
