@@ -711,16 +711,91 @@
     return entities[state.filters.type] || "MataKuliah";
   }
 
+  function resolveRef(type, id, fallback) {
+    if (id === undefined || id === null || id === "") return fallback || "—";
+    const cache = state.refCache && state.refCache[type];
+    if (cache && cache.has(String(id))) {
+      const val = cache.get(String(id));
+      if (val) return val;
+    }
+    return fallback || String(id);
+  }
+
+  async function ensureRefMaps(needed) {
+    state.refCache = state.refCache || {};
+    const tasks = [];
+    const loaders = {
+      ProgramStudi: () => api("academic.list", { entity: "ProgramStudi", limit: 200 }).then((res) => {
+        const map = new Map();
+        responseItems(res).forEach((item) => {
+          if (item.prodi_id) map.set(String(item.prodi_id), item.nama_prodi || item.kode_prodi || "");
+        });
+        state.refCache.ProgramStudi = map;
+      }),
+      Semester: () => api("academic.list", { entity: "Semester", limit: 200 }).then((res) => {
+        const map = new Map();
+        responseItems(res).forEach((item) => {
+          if (item.semester_id) {
+            const label = [item.tahun_akademik, item.periode].filter(Boolean).join(" · ");
+            map.set(String(item.semester_id), label);
+          }
+        });
+        state.refCache.Semester = map;
+      }),
+      MataKuliah: () => api("academic.list", { entity: "MataKuliah", limit: 200 }).then((res) => {
+        const map = new Map();
+        responseItems(res).forEach((item) => {
+          if (item.mk_id) map.set(String(item.mk_id), item.nama_mk || item.kode_mk || "");
+        });
+        state.refCache.MataKuliah = map;
+      }),
+      Dosen: () => api("academic.list", { entity: "Dosen", limit: 200 }).then((res) => {
+        const map = new Map();
+        responseItems(res).forEach((item) => {
+          if (item.dosen_id) map.set(String(item.dosen_id), item.nama || item.nidn || "");
+        });
+        state.refCache.Dosen = map;
+      }),
+      Mahasiswa: () => api("academic.list", { entity: "Mahasiswa", limit: 200 }).then((res) => {
+        const map = new Map();
+        responseItems(res).forEach((item) => {
+          if (item.mahasiswa_id) map.set(String(item.mahasiswa_id), item.nama || item.nim || "");
+        });
+        state.refCache.Mahasiswa = map;
+      }),
+      classes: () => api("classes.list", { limit: 200 }).then((res) => {
+        const map = new Map();
+        responseItems(res).forEach((item) => {
+          if (item.kelas_id) map.set(String(item.kelas_id), item);
+        });
+        state.refCache.classes = map;
+      })
+    };
+    (needed || []).forEach((key) => {
+      if (!state.refCache[key] && loaders[key]) {
+        tasks.push(loaders[key]().catch(() => {}));
+      }
+    });
+    if (tasks.length) await Promise.all(tasks);
+  }
+
   function productionKrsPage() {
     const applications = responseItems(state.pageData && state.pageData.applications);
     const classes = responseItems(state.pageData && state.pageData.classes);
     if (state.role !== "student") {
-      const rows = applications.map((item) => "<tr><td>" + esc(firstValue(item, ["krs_id", "id"])) +
-        "</td><td>" + esc(firstValue(item, ["mahasiswa_id", "nama_mahasiswa"])) +
-        "</td><td>" + esc(firstValue(item, ["kelas_id", "kode_kelas"])) +
-        "</td><td>" + badge(firstValue(item, ["status"], "—")) + "</td></tr>").join("");
+      const rows = applications.map((item) => {
+        const studentName = firstValue(item, ["nama_mahasiswa", "nama"]) || resolveRef("Mahasiswa", item.mahasiswa_id);
+        const clsObj = state.refCache && state.refCache.classes && item.kelas_id ? state.refCache.classes.get(String(item.kelas_id)) : null;
+        const courseName = firstValue(item, ["nama_mk", "mata_kuliah", "nama_matakuliah"]) ||
+          (clsObj ? (firstValue(clsObj, ["nama_mk", "mata_kuliah"]) || resolveRef("MataKuliah", clsObj.mk_id)) : "—");
+        const classCode = firstValue(item, ["kode_kelas"]) || (clsObj && clsObj.kode_kelas) || resolveRef("classes", item.kelas_id, "—");
+        return "<tr><td>" + esc(studentName) +
+          "</td><td>" + esc(courseName) +
+          "</td><td>" + esc(typeof classCode === "object" ? (classCode.kode_kelas || "—") : classCode) +
+          "</td><td>" + badge(firstValue(item, ["status"], "—")) + "</td></tr>";
+      }).join("");
       return heading("Antrean Pengajuan KRS", "Daftar pengajuan sesuai lingkup akses akun Anda.") +
-        '<section class="card"><div class="table-wrap"><table><thead><tr><th>ID KRS</th><th>Mahasiswa</th><th>Kelas</th><th>Status</th></tr></thead><tbody>' +
+        '<section class="card"><div class="table-wrap"><table><thead><tr><th>Mahasiswa</th><th>Mata Kuliah</th><th>Kelas</th><th>Status</th></tr></thead><tbody>' +
         (rows || '<tr><td colspan="4"><div class="empty-state"><strong>Belum ada pengajuan KRS</strong>Antrean akan tampil setelah tersedia dari API.</div></td></tr>') +
         "</tbody></table></div></section>";
     }
@@ -728,48 +803,110 @@
     const selectedRows = classes.filter((item) => selected.has(String(firstValue(item, ["kelas_id", "id"]))));
     const classRows = classes.map((item) => {
       const id = String(firstValue(item, ["kelas_id", "id"], ""));
-      const course = firstValue(item, ["nama_mk", "mata_kuliah", "nama_matakuliah", "nama", "name", "course_name"]);
-      const code = firstValue(item, ["kode_kelas", "kode_mk", "code", "kelas_id"]);
-      const lecturer = firstValue(item, ["nama_dosen", "dosen", "lecturer"]);
-      const day = firstValue(item, ["hari", "day"]);
-      const start = firstValue(item, ["jam_mulai", "start_time"]);
-      const end = firstValue(item, ["jam_selesai", "end_time"]);
+      const course = firstValue(item, ["nama_mk", "mata_kuliah", "nama_matakuliah", "nama", "name", "course_name"]) ||
+        resolveRef("MataKuliah", item.mk_id);
+      const code = firstValue(item, ["kode_kelas", "kode_mk", "code"], "—");
+      const lecturer = firstValue(item, ["nama_dosen", "dosen", "lecturer"]) ||
+        resolveRef("Dosen", item.dosen_id);
+      const day = firstValue(item, ["hari", "day"], "—");
+      const start = firstValue(item, ["jam_mulai", "start_time"], "");
+      const end = firstValue(item, ["jam_selesai", "end_time"], "");
+      const schedule = start && end ? day + " · " + start + "–" + end : day;
       const semesterId = String(firstValue(item, ["semester_id"], ""));
       const isSelected = selected.has(id);
-      return "<tr><td><strong>" + esc(code) + '</strong><span class="table-sub">' + esc(id) + "</span></td><td>" + esc(course) +
-        '</td><td>' + esc(lecturer) + "</td><td>" + esc(day + " · " + start + "–" + end) + "</td><td>" +
-        esc(firstValue(item, ["sks", "jumlah_sks"])) + '</td><td><input class="krs-check" type="checkbox" data-select-class="' + esc(id) +
+      return "<tr><td><strong>" + esc(code) + "</strong></td><td>" + esc(course) +
+        '</td><td>' + esc(lecturer) + "</td><td>" + esc(schedule) + "</td><td>" +
+        esc(firstValue(item, ["sks", "jumlah_sks"], "—")) + '</td><td><input class="krs-check" type="checkbox" data-select-class="' + esc(id) +
         '" data-semester-id="' + esc(semesterId) + '" aria-label="Pilih kelas ' + esc(code) + '"' + (!id ? " disabled" : "") +
         (isSelected ? " checked" : "") + "></td></tr>";
     }).join("");
-    const applicationRows = applications.map((item) => "<tr><td>" + esc(firstValue(item, ["kelas_id", "kode_kelas", "krs_id", "id"])) +
-      "</td><td>" + esc(firstValue(item, ["nama_mk", "mata_kuliah", "nama_matakuliah", "name"])) +
-      "</td><td>" + badge(firstValue(item, ["status"], "—")) + "</td></tr>").join("");
+    const applicationRows = applications.map((item) => {
+      const clsObj = state.refCache && state.refCache.classes && item.kelas_id ? state.refCache.classes.get(String(item.kelas_id)) : null;
+      const classCode = firstValue(item, ["kode_kelas"]) || (clsObj && clsObj.kode_kelas) || "—";
+      const courseName = firstValue(item, ["nama_mk", "mata_kuliah", "nama_matakuliah", "name"]) ||
+        (clsObj ? (firstValue(clsObj, ["nama_mk", "mata_kuliah"]) || resolveRef("MataKuliah", clsObj.mk_id)) : "—");
+      return "<tr><td>" + esc(classCode) +
+        "</td><td>" + esc(courseName) +
+        "</td><td>" + badge(firstValue(item, ["status"], "—")) + "</td></tr>";
+    }).join("");
     const total = responseTotal(state.pageData && state.pageData.classes, classes);
+    const semesterLabel = state.selectedSemesterId ? resolveRef("Semester", state.selectedSemesterId) : "semester belum ditentukan";
     return heading("Kartu Rencana Studi", "Pilih kelas dari katalog yang dikirim API. Validasi final dilakukan backend.",
       '<button class="button primary" type="button" data-action="submit-krs"' + (selectedRows.length ? "" : " disabled") + ">Ajukan pilihan (" + selectedRows.length + ")</button>") +
       '<section class="card card-pad" style="margin-bottom:16px"><div class="card-title"><div><h2>Kelas tersedia</h2><p>Pilihan: ' +
-      selectedRows.length + " kelas · " + esc(state.selectedSemesterId || "semester belum ditentukan") + '</p></div><span class="badge info">' + total + " data</span></div>" +
+      selectedRows.length + " kelas · " + esc(semesterLabel) + '</p></div><span class="badge info">' + total + " data</span></div>" +
       '<div class="table-wrap"><table><thead><tr><th>Kelas</th><th>Mata Kuliah</th><th>Dosen</th><th>Jadwal</th><th>SKS</th><th>Pilih</th></tr></thead><tbody>' +
       (classRows || '<tr><td colspan="6"><div class="empty-state"><strong>Tidak ada kelas tersedia</strong>API tidak mengirimkan kelas yang dapat dipilih.</div></td></tr>') + "</tbody></table></div></section>" +
       '<section class="card"><div class="card-pad">' + cardTitle("KRS saat ini", "Daftar dan status yang dikirim API") +
-      '</div><div class="table-wrap"><table><thead><tr><th>ID</th><th>Mata Kuliah</th><th>Status</th></tr></thead><tbody>' +
+      '</div><div class="table-wrap"><table><thead><tr><th>Kelas</th><th>Mata Kuliah</th><th>Status</th></tr></thead><tbody>' +
       (applicationRows || '<tr><td colspan="3"><div class="empty-state"><strong>Belum ada pengajuan KRS</strong>Anda dapat memilih kelas di atas untuk membuat pengajuan.</div></td></tr>') +
       "</tbody></table></div></section>";
   }
 
+  function formatCellByKey(key, row) {
+    const k = String(key).toLowerCase();
+    const val = row[key];
+    if (k === "status" || k === "status_publikasi") return badge(val || "—");
+    if (k === "prodi_id") return esc(row.nama_prodi || resolveRef("ProgramStudi", val));
+    if (k === "mk_id") return esc(row.nama_mk || resolveRef("MataKuliah", val));
+    if (k === "semester_id") return esc(row.nama_semester || resolveRef("Semester", val));
+    if (k === "dosen_id") return esc(row.nama_dosen || resolveRef("Dosen", val));
+    if (k === "mahasiswa_id") return esc(row.nama_mahasiswa || resolveRef("Mahasiswa", val));
+    if (k === "kelas_id") {
+      const clsObj = state.refCache && state.refCache.classes && val ? state.refCache.classes.get(String(val)) : null;
+      return esc(row.kode_kelas || (clsObj && clsObj.kode_kelas) || val || "—");
+    }
+    return esc(val && typeof val === "object" ? JSON.stringify(val) : (val == null || val === "" ? "—" : val));
+  }
+
+  function formatColumnLabel(key) {
+    const map = {
+      kode_kelas: "Kode Kelas",
+      nama_mk: "Mata Kuliah",
+      mk_id: "Mata Kuliah",
+      nama_dosen: "Dosen",
+      dosen_id: "Dosen",
+      semester_id: "Semester",
+      prodi_id: "Program Studi",
+      mahasiswa_id: "Mahasiswa",
+      kelas_id: "Kelas",
+      kapasitas: "Kapasitas",
+      hari: "Hari",
+      jam_mulai: "Jam Mulai",
+      jam_selesai: "Jam Selesai",
+      ruang: "Ruang",
+      sks: "SKS",
+      nilai_angka: "Nilai Angka",
+      nilai_huruf: "Nilai Huruf",
+      status: "Status",
+      status_publikasi: "Status Publikasi",
+      judul: "Judul",
+      isi: "Isi",
+      target_role: "Target Peran",
+      tanggal: "Tanggal",
+      created_at: "Dibuat Pada",
+      indikator: "Indikator",
+      nilai: "Nilai"
+    };
+    const k = String(key).toLowerCase();
+    return map[k] || String(key).replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
+  }
+
   function productionGradesTable(rows) {
     const canPublish = state.role === "academic_staff";
-    const keys = Array.from(new Set(rows.flatMap((item) => Object.keys(item)))).slice(0, 7);
+    const hiddenKeys = new Set(["nilai_id", "krs_id", "id"]);
+    const keys = Array.from(new Set(rows.flatMap((item) => Object.keys(item))))
+      .filter((k) => !hiddenKeys.has(String(k).toLowerCase()))
+      .slice(0, 7);
     const dataRows = rows.map((item) => {
       const id = String(firstValue(item, ["nilai_id"], ""));
       return "<tr>" + (canPublish ? '<td><input class="krs-check" type="checkbox" data-select-grade="' + esc(id) +
         '" aria-label="Pilih nilai ' + esc(id || firstValue(item, ["krs_id", "id"])) + '"' + (!id ? " disabled" : "") +
         (state.selectedGradeIds.includes(id) ? " checked" : "") + "></td>" : "") +
-        keys.map((key) => "<td>" + esc(item[key]) + "</td>").join("") + "</tr>";
+        keys.map((key) => "<td>" + formatCellByKey(key, item) + "</td>").join("") + "</tr>";
     }).join("");
     return '<div class="table-wrap"><table><thead><tr>' + (canPublish ? "<th>Pilih</th>" : "") +
-      keys.map((key) => "<th>" + esc(key) + "</th>").join("") + "</tr></thead><tbody>" +
+      keys.map((key) => "<th>" + esc(formatColumnLabel(key)) + "</th>").join("") + "</tr></thead><tbody>" +
       (dataRows || '<tr><td colspan="' + (keys.length + (canPublish ? 1 : 0)) + '"><div class="empty-state"><strong>Belum ada data nilai</strong>Data nilai akan muncul setelah API mengirimkan catatan.</div></td></tr>') +
       "</tbody></table></div>";
   }
@@ -836,7 +973,7 @@
     };
     const visibleKeys = keys.filter((key) => rows.some((row) => row[key] !== undefined));
     const tableRows = rows.map((row) => {
-      const cells = visibleKeys.map((key) => "<td>" + (key === "status" ? badge(row[key]) : esc(row[key])) + "</td>").join("");
+      const cells = visibleKeys.map((key) => "<td>" + formatCellByKey(key, row) + "</td>").join("");
       const statusAction = entity === "Mahasiswa" && state.role === "system_admin" && row.mahasiswa_id ?
         '<td><button class="row-action" type="button" data-action="student-status" data-id="' + esc(row.mahasiswa_id) +
         '" data-status="' + esc(row.status) + '">' + (row.status === "aktif" ? "Nonaktifkan" : "Aktifkan") + "</button></td>" : "";
@@ -955,14 +1092,17 @@
         '<section class="card"><div class="toolbar"><input class="field" data-filter="query" type="search" value="' + esc(state.filters.query) + '" placeholder="Cari nilai…" aria-label="Cari nilai">' +
         '<span class="topbar-spacer"></span><span class="badge info">' + responseTotal(data, responseItems(data)) + " data API</span></div>" + productionGradesTable(rows) + "</section>";
     }
-    const keys = Array.from(new Set(rows.flatMap((row) => row && typeof row === "object" ? Object.keys(row) : []))).slice(0, 6);
+    const hiddenKeys = new Set(["kelas_id", "nilai_id", "krs_id", "pengumuman_id", "user_id", "id"]);
+    const keys = Array.from(new Set(rows.flatMap((row) => row && typeof row === "object" ? Object.keys(row) : [])))
+      .filter((k) => !hiddenKeys.has(String(k).toLowerCase()))
+      .slice(0, 6);
     if (!keys.length) return heading(headingText, "Data berasal dari API SIBEDA.", productionHeadingAction()) +
       '<section class="card empty-state"><strong>Data diterima</strong>Struktur data tidak menyediakan kolom yang dapat dirender sebagai tabel.</section>';
-    const tableRows = rows.map((row) => "<tr>" + keys.map((key) => "<td>" + esc(row[key] && typeof row[key] === "object" ? JSON.stringify(row[key]) : row[key]) + "</td>").join("") + "</tr>").join("");
+    const tableRows = rows.map((row) => "<tr>" + keys.map((key) => "<td>" + formatCellByKey(key, row) + "</td>").join("") + "</tr>").join("");
     return heading(headingText, "Data berasal dari API SIBEDA dan dibatasi sesuai akses akun.", productionHeadingAction()) +
       '<section class="card"><div class="toolbar"><input class="field" data-filter="query" type="search" value="' + esc(state.filters.query) + '" placeholder="Cari data…" aria-label="Cari data"><span class="topbar-spacer"></span><span class="badge info">' +
       responseTotal(data, responseItems(data)) + " data API</span></div><div class=\"table-wrap\"><table><thead><tr>" +
-      keys.map((key) => "<th>" + esc(key) + "</th>").join("") + "</tr></thead><tbody>" + tableRows + "</tbody></table></div></section>";
+      keys.map((key) => "<th>" + esc(formatColumnLabel(key)) + "</th>").join("") + "</tr></thead><tbody>" + tableRows + "</tbody></table></div></section>";
   }
 
   function pageContent() {
@@ -1047,6 +1187,14 @@
       } else {
         data = await api(action, listRequest(page));
       }
+      const refNeeds = {
+        academic: ["ProgramStudi", "Semester"],
+        classes: ["MataKuliah", "Semester", "Dosen"],
+        krs: ["MataKuliah", "Semester", "Dosen", "Mahasiswa", "classes"],
+        grades: ["MataKuliah", "Semester", "Mahasiswa", "classes"],
+        reports: ["ProgramStudi", "Semester"]
+      };
+      if (refNeeds[page]) await ensureRefMaps(refNeeds[page]);
       state.pageData = data;
       state.loading = false;
       render();
